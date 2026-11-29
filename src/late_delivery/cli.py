@@ -19,7 +19,9 @@ import polars as pl
 from late_delivery.config import Settings, load_settings
 from late_delivery.dag import DOWNSTREAM_OF_HISTORY, STEPS
 from late_delivery.modeling.experiment import Snapshot, run_experiment
+from late_delivery.modeling.promotion import promote, rollback
 from late_delivery.modeling.report import write_report
+from late_delivery.modeling.tracking import register_candidate, training_run_dir
 from late_delivery.platform.logs import log_event, run_log
 from late_delivery.platform.pipeline.manifest import write_manifest
 from late_delivery.platform.pipeline.runner import new_context, run_steps
@@ -106,7 +108,7 @@ def git_commit() -> str:
 
 
 def default_run_id(commit: str) -> str:
-    return f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{commit}"
+    return f"{datetime.now(UTC):%Y%m%dT%H%M%S.%fZ}-{commit}"
 
 
 def train(settings: Settings, run_id: str | None, models_dir: Path | None) -> bool:
@@ -128,9 +130,14 @@ def train(settings: Settings, run_id: str | None, models_dir: Path | None) -> bo
         return Snapshot(frame=frame, content_hash=info.content_hash, meta=meta)
 
     commit = git_commit()
-    run_id = run_id or default_run_id(commit)
+    if run_id is None:
+        run_id = default_run_id(commit)
     root = models_dir or Path(settings.training.models_dir)
-    out_dir = root / "runs" / run_id
+    out_dir = training_run_dir(root, run_id)
+    try:
+        out_dir.mkdir(parents=True)
+    except FileExistsError as exc:
+        raise FileExistsError(f"training run {run_id!r} already exists; use a new run ID") from exc
     with run_log(
         str(out_dir / "train.log.jsonl"),
         component="training",
@@ -153,6 +160,28 @@ def train(settings: Settings, run_id: str | None, models_dir: Path | None) -> bo
     status = "PASSED (champion updated)" if result.gate.passed else "BLOCKED (champion kept)"
     print(f"run {run_id}: {result.chosen['model']} — gate {status}")
     print(f"report: {out_dir / 'report.md'}")
+    return register(root, run_id)
+
+
+def register(models_dir: Path, run_id: str) -> bool:
+    version = register_candidate(models_dir, run_id)
+    print(f"MLflow model: {version.name} version {version.version}")
+    return True
+
+
+def change_champion(settings: Settings, args: argparse.Namespace) -> bool:
+    models_dir = args.models_dir or Path(settings.training.models_dir)
+    try:
+        if args.command == "promote":
+            champion = promote(models_dir, settings.paths.data_root, args.run_id, args.reason)
+            print(f"promoted champion: {champion.run_id}")
+        else:
+            champion = rollback(models_dir, args.reason)
+            print(f"restored champion: {champion.run_id}")
+    except (ValueError, FileNotFoundError) as exc:
+        # A refusal is an expected outcome for the operator, not a crash.
+        print(f"error: {exc}", file=sys.stderr)
+        return False
     return True
 
 
@@ -171,8 +200,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ds", type=_date, required=True)
     p = sub.add_parser("training-set", help="build a labeled training snapshot")
     p.add_argument("--cutoff", type=_date, required=True)
-    p = sub.add_parser("train", help="train, evaluate, gate and report (M3)")
+    p = sub.add_parser("train", help="train, evaluate and register a candidate")
     p.add_argument("--run-id")
+    p.add_argument("--models-dir", type=Path, help="defaults to training.models_dir")
+    p = sub.add_parser("register", help="register or resume registration of a completed run")
+    p.add_argument("--run-id", required=True)
+    p.add_argument("--models-dir", type=Path, help="defaults to training.models_dir")
+    p = sub.add_parser("promote", help="audit and promote an eligible registered candidate")
+    p.add_argument("run_id")
+    p.add_argument("--reason", required=True)
+    p.add_argument("--models-dir", type=Path, help="defaults to training.models_dir")
+    p = sub.add_parser("rollback", help="restore the previous champion from the promotion history")
+    p.add_argument("--reason", required=True)
     p.add_argument("--models-dir", type=Path, help="defaults to training.models_dir")
     args = parser.parse_args(argv)
 
@@ -188,6 +227,10 @@ def main(argv: list[str] | None = None) -> int:
         ok = run_step(settings, args.step, args.ds)
     elif args.command == "train":
         ok = train(settings, args.run_id, args.models_dir)
+    elif args.command == "register":
+        ok = register(args.models_dir or Path(settings.training.models_dir), args.run_id)
+    elif args.command in ("promote", "rollback"):
+        ok = change_champion(settings, args)
     else:
         info = build_training_set(settings, args.cutoff)
         print(f"{info.path} rows={info.rows} hash={info.content_hash}")
