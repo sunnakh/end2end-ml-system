@@ -73,7 +73,7 @@ def _registered_champion(
             champion.run_id != run_id
             or manifest["run_id"] != run_id
             or manifest["snapshot_hashes"] != champion.snapshot_hashes
-            or manifest["champion_written"] is not gate["passed"]
+            or manifest.get("gate_passed", manifest.get("champion_written")) is not gate["passed"]
             or any(
                 version.tags.get(key) != value or tracked.data.tags.get(key) != value
                 for key, value in expected_tags.items()
@@ -86,7 +86,7 @@ def _registered_champion(
             if _digest(path) != _digest(artifact):
                 raise ValueError(f"{path} does not match the registered model artifact")
             _load_model(artifact)
-    return champion, str(version.version), gate, manifest["snapshot_meta"]
+    return champion, str(version.version), gate, manifest
 
 
 def _check_snapshots(data_root: str, hashes: dict[str, str], recorded_meta: dict[str, Any]) -> None:
@@ -128,6 +128,22 @@ def _check_manual_gate(gate: dict[str, Any]) -> None:
         raise ValueError("manual promotion requires 'beats champion' as the only failed gate check")
 
 
+def promote_automatically(models_dir: Path, run_id: str) -> bool:
+    registered = _registered_champion(models_dir, run_id)
+    if registered is None:
+        raise ValueError(f"run {run_id!r} has no completed registered model version")
+    candidate, version, gate, manifest = registered
+    if gate["passed"] is not True or "expected_champion_revision" not in manifest:
+        # Older runs made their promotion decision before registration.
+        return False
+    return write_champion(
+        models_dir,
+        candidate,
+        expected_revision=manifest["expected_champion_revision"],
+        registry_version=version,
+    )
+
+
 def promote(models_dir: Path, data_root: str, run_id: str, reason: str) -> Champion:
     reason = _reason(reason)
     training_run_dir(models_dir, run_id)
@@ -135,9 +151,9 @@ def promote(models_dir: Path, data_root: str, run_id: str, reason: str) -> Champ
     registered = _registered_champion(models_dir, run_id)
     if registered is None:
         raise ValueError(f"run {run_id!r} has no completed registered model version")
-    candidate, version, gate, snapshot_meta = registered
+    candidate, version, gate, manifest = registered
     _check_manual_gate(gate)
-    _check_snapshots(data_root, candidate.snapshot_hashes, snapshot_meta)
+    _check_snapshots(data_root, candidate.snapshot_hashes, manifest["snapshot_meta"])
     write_champion(
         models_dir, candidate, expected_revision=state.revision if state else None,
         promoted_by="manual", reason=reason, registry_version=version,

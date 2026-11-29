@@ -109,7 +109,9 @@ def register_candidate(models_dir: Path, run_id: str) -> ModelVersion:
     metrics = json.loads((run_dir / "metrics.json").read_text())
     chosen = metrics["chosen"]
     gate_passed = metrics["gate"]["passed"]
-    if gate_passed != manifest["champion_written"]:
+    if not isinstance(gate_passed, bool) or gate_passed is not manifest.get(
+        "gate_passed", manifest.get("champion_written")
+    ):
         raise ValueError(f"run {run_id!r} has inconsistent gate metadata")
     tags = {
         "run_id": run_id,

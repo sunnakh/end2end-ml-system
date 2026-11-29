@@ -19,7 +19,7 @@ import polars as pl
 from late_delivery.config import Settings, load_settings
 from late_delivery.dag import DOWNSTREAM_OF_HISTORY, STEPS
 from late_delivery.modeling.experiment import Snapshot, run_experiment
-from late_delivery.modeling.promotion import promote, rollback
+from late_delivery.modeling.promotion import promote, promote_automatically, rollback
 from late_delivery.modeling.report import write_report
 from late_delivery.modeling.tracking import register_candidate, training_run_dir
 from late_delivery.platform.logs import log_event, run_log
@@ -112,7 +112,7 @@ def default_run_id(commit: str) -> str:
 
 
 def train(settings: Settings, run_id: str | None, models_dir: Path | None) -> bool:
-    """Builds the snapshots the experiment asks for, runs it and writes the report."""
+    """Build snapshots, evaluate, report, register, and publish an eligible candidate."""
 
     def load_snapshot(cutoff: date) -> Snapshot:
         started = time.perf_counter()
@@ -157,7 +157,7 @@ def train(settings: Settings, run_id: str | None, models_dir: Path | None) -> bo
         write_report(result, settings.training, out_dir)
         log_event("report_written", report="report.md")
         log_event("run_finished", seconds=round(time.perf_counter() - started, 3))
-    status = "PASSED (champion updated)" if result.gate.passed else "BLOCKED (champion kept)"
+    status = "PASSED" if result.gate.passed else "BLOCKED (champion kept)"
     print(f"run {run_id}: {result.chosen['model']} — gate {status}")
     print(f"report: {out_dir / 'report.md'}")
     return register(root, run_id)
@@ -166,6 +166,8 @@ def train(settings: Settings, run_id: str | None, models_dir: Path | None) -> bo
 def register(models_dir: Path, run_id: str) -> bool:
     version = register_candidate(models_dir, run_id)
     print(f"MLflow model: {version.name} version {version.version}")
+    if version.tags.get("gate_passed") == "true" and promote_automatically(models_dir, run_id):
+        print(f"promoted champion: {run_id}")
     return True
 
 
@@ -203,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("train", help="train, evaluate and register a candidate")
     p.add_argument("--run-id")
     p.add_argument("--models-dir", type=Path, help="defaults to training.models_dir")
-    p = sub.add_parser("register", help="register or resume registration of a completed run")
+    p = sub.add_parser("register", help="register a completed run and resume automatic promotion")
     p.add_argument("--run-id", required=True)
     p.add_argument("--models-dir", type=Path, help="defaults to training.models_dir")
     p = sub.add_parser("promote", help="audit and promote an eligible registered candidate")

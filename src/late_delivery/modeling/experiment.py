@@ -1,5 +1,4 @@
-"""One M3 run: compare candidates on validation, gate the best, refit, test month by month,
-run the walk-forward and leakage diagnostics, and keep the champion if the gate passes.
+"""Compare candidates on validation, gate the best, refit, and persist the selected fits.
 
 Decisions use only the decision snapshot (cut at the test start) and validation months.
 Test months are scored after every choice is fixed and never feed back.
@@ -29,7 +28,6 @@ from late_delivery.modeling.gate import (
     read_champion_state,
     recall_at_k,
     run_gate,
-    write_champion,
 )
 from late_delivery.modeling.metrics import (
     average_precision,
@@ -112,7 +110,7 @@ class ExperimentResult:
     curves: dict[str, pl.DataFrame]
     fits: pl.DataFrame
     candidate: Champion  # The selected run's model metadata, whether promoted or blocked.
-    champion_written: bool
+    expected_champion_revision: str | None
     timings: dict[str, float] = field(default_factory=dict)
     snapshot_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
 
@@ -366,7 +364,7 @@ def run_experiment(
     }  # fmt: skip
     lap("diagnostics")
 
-    # 8. Persist the two selected fits. The gate controls the champion pointer.
+    # 8. Persist the two selected fits for reporting and registration.
     run_dir = Path("runs") / run_id
     snapshot_hashes = {"decision": decision.content_hash, "evaluation": evaluation.content_hash}
     candidate = Champion(
@@ -380,10 +378,6 @@ def run_experiment(
     )
     save_model(model, models_dir / candidate.gate_model_path)
     save_model(final, models_dir / candidate.model_path)
-    if gate.passed:
-        write_champion(models_dir, candidate, expected_revision=active.revision if active else None)
-
-    log_event("champion_written" if gate.passed else "champion_kept")
     timings["total"] = round(time.perf_counter() - started, 2)
     return ExperimentResult(
         run_id=run_id,
@@ -411,7 +405,7 @@ def run_experiment(
         curves=curves,
         fits=pl.DataFrame(run.fit_rows),
         candidate=candidate,
-        champion_written=gate.passed,
+        expected_champion_revision=active.revision if active else None,
         timings=timings,
         snapshot_meta={"decision": decision.meta, "evaluation": evaluation.meta},
     )

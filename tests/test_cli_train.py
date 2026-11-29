@@ -1,5 +1,6 @@
 import hashlib
 import json
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,7 +10,8 @@ import polars as pl
 import pytest
 
 from late_delivery import cli
-from late_delivery.config import load_settings
+from late_delivery.config import Settings, load_settings
+from late_delivery.modeling.gate import Champion, write_champion
 from late_delivery.modeling.models import load_model
 from late_delivery.platform.storage import PartitionInfo
 from tests.modeling.conftest import synthetic_snapshot
@@ -42,9 +44,8 @@ def test_train_wires_snapshots_experiment_and_report(
     monkeypatch.setattr(cli, "build_training_set", fake_build)
     monkeypatch.setattr(cli, "run_experiment", fake_run)
     monkeypatch.setattr(cli, "write_report", fake_report)
-    monkeypatch.setattr(
-        cli, "register_candidate", lambda *_: SimpleNamespace(name="late-delivery", version="1")
-    )
+    version = SimpleNamespace(name="late-delivery", version="1", tags={"gate_passed": "false"})
+    monkeypatch.setattr(cli, "register_candidate", lambda *_: version)
     code = cli.main(["train", "--run-id", "r9", "--models-dir", str(tmp_path / "models")])
 
     assert code == 0
@@ -71,12 +72,9 @@ def _refused(capsys: pytest.CaptureFixture[str], argv: list[str], message: str) 
     assert err.startswith("error: ") and message in err and "Traceback" not in err
 
 
-def test_training_artifacts_and_registration_match_gate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+@pytest.fixture
+def training_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[pl.DataFrame, Settings]:
     monkeypatch.setenv("MLFLOW_DISABLE_TELEMETRY", "true")
-    from mlflow import MlflowClient
-
     frame = synthetic_snapshot(9000, seed=11)
     settings = load_settings("local")
     settings = settings.model_copy(
@@ -104,6 +102,89 @@ def test_training_artifacts_and_registration_match_gate(
 
     monkeypatch.setattr(cli, "build_training_set", build)
     monkeypatch.setattr(cli, "load_settings", lambda *_: settings)
+    return frame, settings
+
+
+@pytest.mark.parametrize("failure", ["report", "registry"])
+def test_passing_run_keeps_champion_unchanged_on_release_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    training_data: tuple[pl.DataFrame, Settings],
+    failure: str,
+) -> None:
+    from mlflow import MlflowClient
+
+    _, settings = training_data
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise OSError(f"{failure} unavailable")
+
+    with monkeypatch.context() as patch:
+        if failure == "report":
+            patch.setattr(cli, "write_report", fail)
+        else:
+            patch.setattr(MlflowClient, "create_model_version", fail)
+        with pytest.raises(OSError, match=f"{failure} unavailable"):
+            cli.train(settings, "passing", tmp_path)
+
+    champion = tmp_path / "champion.json"
+    assert not champion.exists()
+    folder = tmp_path / "runs" / "passing"
+    if failure == "report":
+        assert not (folder / "run.json").exists()
+    else:
+        assert json.loads((folder / "metrics.json").read_text())["gate"]["passed"] is True
+        retry = ["register", "--run-id", "passing", "--models-dir", str(tmp_path)]
+        assert cli.main(retry) == 0
+        released = json.loads(champion.read_text())
+        assert released["run_id"] == "passing"
+        (entry,) = released["promotions"]
+        assert entry["promoted_by"] == "automatic" and entry["registry_version"] == "1"
+        assert cli.main(retry) == 0
+        assert json.loads(champion.read_text()) == released
+
+
+def test_registration_keeps_a_champion_changed_since_evaluation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, training_data: tuple[pl.DataFrame, Settings]
+) -> None:
+    from mlflow import MlflowClient
+
+    _, settings = training_data
+    create_version = MlflowClient.create_model_version
+    champion = tmp_path / "champion.json"
+    concurrent_record = b""
+
+    def register_after_champion_changes(*args: Any, **kwargs: Any) -> Any:
+        nonlocal concurrent_record
+        run = json.loads((tmp_path / "runs/passing/run.json").read_text())
+        candidate = Champion(**run["candidate"])
+        write_champion(tmp_path, replace(candidate, run_id="concurrent"))
+        concurrent_record = champion.read_bytes()
+        return create_version(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(MlflowClient, "create_model_version", register_after_champion_changes)
+        with pytest.raises(ValueError, match="champion changed"):
+            cli.train(settings, "passing", tmp_path)
+
+    retry = ["register", "--run-id", "passing", "--models-dir", str(tmp_path)]
+    with pytest.raises(ValueError, match="champion changed"):
+        cli.main(retry)
+    assert champion.read_bytes() == concurrent_record
+    client = MlflowClient(tracking_uri=f"sqlite:///{tmp_path / 'mlflow.db'}")
+    (version,) = client.search_model_versions("name = 'late-delivery'")
+    assert version.status == "READY" and version.tags["run_id"] == "passing"
+
+
+def test_training_artifacts_and_registration_match_gate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    training_data: tuple[pl.DataFrame, Settings],
+) -> None:
+    from mlflow import MlflowClient
+
+    frame, settings = training_data
     champion = tmp_path / "champion.json"
     champion_record = b""
     client = MlflowClient(tracking_uri=f"sqlite:///{tmp_path / 'mlflow.db'}")
@@ -117,7 +198,7 @@ def test_training_artifacts_and_registration_match_gate(
         create_version(*args, **kwargs)
         raise OSError("lost registry response")
 
-    for run_id, expected in [("first", "champion_written"), ("repeat", "champion_kept")]:
+    for run_id in ("first", "repeat"):
         if run_id == "repeat":
             with monkeypatch.context() as patch:
                 patch.setattr(MlflowClient, "create_model_version", fail_registry)
@@ -142,7 +223,7 @@ def test_training_artifacts_and_registration_match_gate(
         assert candidate["run_id"] == run_id
         assert candidate["snapshot_hashes"] == run["snapshot_hashes"]
         assert date.fromisoformat(candidate["gate_train_end"]) < settings.training.valid_start
-        assert run["champion_written"] is metrics["gate"]["passed"]
+        assert run["gate_passed"] is metrics["gate"]["passed"]
         refit_path = tmp_path / candidate["model_path"]
         gate_path = tmp_path / candidate["gate_model_path"]
         assert refit_path.parent == gate_path.parent == folder
@@ -154,6 +235,7 @@ def test_training_artifacts_and_registration_match_gate(
             record = json.loads(champion_record)
             (change,) = record.pop("promotions")
             assert change["promoted_by"] == "automatic" and change["run_id"] == run_id
+            assert change["registry_version"] == "1"
             assert candidate == record
         else:
             assert not metrics["gate"]["passed"]
@@ -162,7 +244,7 @@ def test_training_artifacts_and_registration_match_gate(
             json.loads(line) for line in (folder / "train.log.jsonl").read_text().splitlines()
         ]
         assert all(e["run_id"] == run_id and e["component"] == "training" for e in events)
-        assert [e["event"] for e in events][-3:] == [expected, "report_written", "run_finished"]
+        assert [e["event"] for e in events][-2:] == ["report_written", "run_finished"]
         snapshots = [e for e in events if e["event"] == "snapshot_loaded"]
         assert len(snapshots) == 4
         assert all(
@@ -260,7 +342,10 @@ def test_training_artifacts_and_registration_match_gate(
     assert manual["promoted_by"] == "manual" and manual["registry_version"] == str(version.version)
     assert manual["reason"] == "Review the post-hoc August evidence"
     assert manual["previous_champion"]["run_id"] == "first"
+    assert manual["previous_registry_version"] == "1"
     assert manual["timestamp"]
+    assert cli.main(["register", "--run-id", "first", "--models-dir", str(tmp_path)]) == 0
+    assert json.loads(champion.read_text()) == promoted
 
     rollback = ["rollback", "--reason", "Restore previous", "--models-dir", str(tmp_path)]
     previous_model = tmp_path / record["model_path"]

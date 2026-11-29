@@ -191,16 +191,27 @@ def write_champion(
     promoted_by: Literal["automatic", "manual", "rollback"] = "automatic",
     reason: str = "Passed the evaluation gate",
     registry_version: str | None = None,
-) -> None:
-    """Publish the new champion and its audit entry together after checking the prior state."""
+) -> bool:
+    """Publish the champion and audit entry together. Return false for an automatic retry."""
     models_dir.mkdir(parents=True, exist_ok=True)
     with FileLock(models_dir / ".champion.lock"):
         previous = read_champion_state(models_dir)
+        history = previous.promotions if previous else []
+        if (
+            promoted_by == "automatic"
+            and registry_version is not None
+            and any(
+                entry.promoted_by == "automatic"
+                and entry.run_id == champion.run_id
+                and entry.registry_version == registry_version
+                for entry in history
+            )
+        ):
+            return False
         if (previous.revision if previous else None) != expected_revision:
             raise ValueError("champion changed during the operation; review it and retry")
         if previous and previous.champion.run_id == champion.run_id:
             raise ValueError(f"run {champion.run_id!r} is already the champion")
-        history = previous.promotions if previous else []
         change = Promotion(
             promoted_by=promoted_by,
             reason=reason,
@@ -223,3 +234,4 @@ def write_champion(
             os.replace(tmp, models_dir / "champion.json")
         finally:
             tmp.unlink(missing_ok=True)
+        return True

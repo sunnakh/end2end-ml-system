@@ -188,7 +188,8 @@ def write_report(result: ExperimentResult, cfg: TrainingConfig, out_dir: Path) -
     run = {
         "run_id": r.run_id, "git_commit": r.git_commit, "snapshot_hashes": r.snapshot_hashes,
         "config": cfg.model_dump(mode="json"), "fits": _rows(r.fits),
-        "champion_written": r.champion_written, "timings": r.timings,
+        "gate_passed": r.gate.passed, "expected_champion_revision": r.expected_champion_revision,
+        "timings": r.timings,
         "snapshot_meta": r.snapshot_meta, "candidate": asdict(r.candidate),
     }  # fmt: skip
     _plots(r, out_dir)

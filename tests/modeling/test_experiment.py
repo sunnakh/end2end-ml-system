@@ -6,7 +6,7 @@ import pytest
 
 from late_delivery.config import TrainingConfig
 from late_delivery.modeling.experiment import ExperimentResult, Grid, Snapshot, run_experiment
-from late_delivery.modeling.gate import read_champion
+from late_delivery.modeling.gate import read_champion, read_champion_state, write_champion
 from tests.modeling.conftest import synthetic_snapshot
 
 BASE = synthetic_snapshot(9000, seed=11)
@@ -84,22 +84,27 @@ def test_slices_undelivered_and_leakage(first: tuple[ExperimentResult, Path]) ->
     )
 
 
-def test_champion_written_and_used_next_run(first: tuple[ExperimentResult, Path]) -> None:
-    result, models = first
+def test_candidate_is_saved_and_used_next_run_after_promotion(tmp_path: Path) -> None:
+    models = tmp_path
+    result = run_experiment(CFG, _load, models, run_id="r1", git_commit="abc", grid=GRID)
     assert result.gate.passed  # the synthetic signal is strong: the challenger must pass
-    champ = read_champion(models)
-    assert champ is not None
+    assert read_champion(models) is None
+    champ = result.candidate
     # The gate model is the train-only fit; the served model is the refit, a different file.
     assert date.fromisoformat(champ.gate_train_end) < CFG.valid_start
     gate_bytes = (models / champ.gate_model_path).read_bytes()
     assert gate_bytes != (models / champ.model_path).read_bytes()
     assert "seller_prior_median_handling_h" in champ.features
+    write_champion(models, champ)
     second = run_experiment(CFG, _load, models, run_id="r2", git_commit="abc", grid=GRID)
     assert "beats champion" in [c.name for c in second.gate.checks]
+    state = read_champion_state(models)
+    assert state is not None and second.expected_champion_revision == state.revision
 
 
 def test_champion_that_saw_validation_is_refused(tmp_path: Path) -> None:
-    run_experiment(CFG, _load, tmp_path, run_id="r1", git_commit="abc", grid=GRID)
+    result = run_experiment(CFG, _load, tmp_path, run_id="r1", git_commit="abc", grid=GRID)
+    write_champion(tmp_path, result.candidate)
     later = CFG.model_copy(update={"valid_start": date(2018, 3, 1)})  # now overlaps r1's train
     with pytest.raises(ValueError, match="trained on rows up to"):
         run_experiment(later, _load, tmp_path, run_id="r2", git_commit="abc", grid=GRID)
@@ -108,7 +113,8 @@ def test_champion_that_saw_validation_is_refused(tmp_path: Path) -> None:
 def test_champion_missing_features_is_refused(tmp_path: Path) -> None:
     import json
 
-    run_experiment(CFG, _load, tmp_path, run_id="r1", git_commit="abc", grid=GRID)
+    result = run_experiment(CFG, _load, tmp_path, run_id="r1", git_commit="abc", grid=GRID)
+    write_champion(tmp_path, result.candidate)
     path = tmp_path / "champion.json"
     data = json.loads(path.read_text())
     data["features"] = [*data["features"], "feature_from_the_future"]
