@@ -26,7 +26,7 @@ from late_delivery.modeling.gate import (
     SLICE_TYPES,
     Champion,
     GateResult,
-    read_champion,
+    read_champion_state,
     recall_at_k,
     run_gate,
     write_champion,
@@ -111,6 +111,7 @@ class ExperimentResult:
     leakage: dict[str, float]
     curves: dict[str, pl.DataFrame]
     fits: pl.DataFrame
+    candidate: Champion  # The selected run's model metadata, whether promoted or blocked.
     champion_written: bool
     timings: dict[str, float] = field(default_factory=dict)
     snapshot_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -161,13 +162,13 @@ def _check_champion_usable(champion: Champion, cfg: TrainingConfig, df: pl.DataF
         raise ValueError(
             f"champion {champion.run_id} was trained on rows up to {champion.gate_train_end}, "
             f"inside the validation period starting {cfg.valid_start}: comparing on validation "
-            "would favour it. Retire it (move champion.json aside) or restore the earlier dates."
+            "would favour it. Restore the earlier validation dates or review the champion history."
         )
     missing = [f for f in champion.features if f not in df.columns]
     if missing:
         raise ValueError(
             f"champion {champion.run_id} needs features the snapshot lacks: {missing}. "
-            "Rebuild the snapshot with them, or retire the champion."
+            "Rebuild the snapshot with them or review the champion history."
         )
 
 
@@ -254,7 +255,8 @@ def run_experiment(
     rule = RuleBaseline()
     rule_valid = run.decide(rule, valid)
     references = {"rule": rule_valid}
-    champion = read_champion(models_dir)
+    active = read_champion_state(models_dir)
+    champion = active.champion if active else None
     if champion is not None:
         _check_champion_usable(champion, cfg, df)
         references["champion"] = run.decide(
@@ -364,33 +366,29 @@ def run_experiment(
     }  # fmt: skip
     lap("diagnostics")
 
-    # 8. Keep the champion only if the gate passed.
+    # 8. Persist the two selected fits. The gate controls the champion pointer.
+    run_dir = Path("runs") / run_id
+    snapshot_hashes = {"decision": decision.content_hash, "evaluation": evaluation.content_hash}
+    candidate = Champion(
+        run_id=run_id,
+        model_path=str(run_dir / "model.pkl"),
+        gate_model_path=str(run_dir / "gate_model.pkl"),
+        snapshot_hashes=snapshot_hashes,
+        valid_metrics={k: float(v) for k, v in chosen_m.items()},
+        gate_train_end=chosen_train["handoff_date"].max().isoformat(),  # type: ignore[union-attr]
+        features=list(FEATURE_COLUMNS),
+    )
+    save_model(model, models_dir / candidate.gate_model_path)
+    save_model(final, models_dir / candidate.model_path)
     if gate.passed:
-        run_dir = Path("runs") / run_id
-        save_model(model, models_dir / run_dir / "gate_model.pkl")
-        save_model(final, models_dir / run_dir / "model.pkl")
-        write_champion(
-            models_dir,
-            Champion(
-                run_id=run_id,
-                model_path=str(run_dir / "model.pkl"),
-                gate_model_path=str(run_dir / "gate_model.pkl"),
-                snapshot_hashes={
-                    "decision": decision.content_hash,
-                    "evaluation": evaluation.content_hash,
-                },  # fmt: skip
-                valid_metrics={k: float(v) for k, v in chosen_m.items()},
-                gate_train_end=chosen_train["handoff_date"].max().isoformat(),  # type: ignore[union-attr]
-                features=list(FEATURE_COLUMNS),
-            ),
-        )
+        write_champion(models_dir, candidate, expected_revision=active.revision if active else None)
 
     log_event("champion_written" if gate.passed else "champion_kept")
     timings["total"] = round(time.perf_counter() - started, 2)
     return ExperimentResult(
         run_id=run_id,
         git_commit=git_commit,
-        snapshot_hashes={"decision": decision.content_hash, "evaluation": evaluation.content_hash},
+        snapshot_hashes=snapshot_hashes,
         counts={
             "train": chosen_train.height,
             "validation": valid.height,
@@ -412,6 +410,7 @@ def run_experiment(
         leakage=leakage,
         curves=curves,
         fits=pl.DataFrame(run.fit_rows),
+        candidate=candidate,
         champion_written=gate.passed,
         timings=timings,
         snapshot_meta={"decision": decision.meta, "evaluation": evaluation.meta},

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import asdict
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -188,9 +189,8 @@ def write_report(result: ExperimentResult, cfg: TrainingConfig, out_dir: Path) -
         "run_id": r.run_id, "git_commit": r.git_commit, "snapshot_hashes": r.snapshot_hashes,
         "config": cfg.model_dump(mode="json"), "fits": _rows(r.fits),
         "champion_written": r.champion_written, "timings": r.timings,
-        "snapshot_meta": r.snapshot_meta,
+        "snapshot_meta": r.snapshot_meta, "candidate": asdict(r.candidate),
     }  # fmt: skip
-    (out_dir / "run.json").write_text(json.dumps(_clean(run), indent=2, sort_keys=True))
     _plots(r, out_dir)
 
     status = "PASSED" if r.gate.passed else "BLOCKED"
@@ -251,3 +251,6 @@ so compare it divided by the late rate: random {_fmt(lk["random_pr_auc_lift"], 2
 - All candidates, slices and never-delivered results: `metrics.json`.
 """
     (out_dir / "report.md").write_text(md)
+    run_tmp = out_dir / "run.json.tmp"
+    run_tmp.write_text(json.dumps(_clean(run), indent=2, sort_keys=True))
+    run_tmp.replace(out_dir / "run.json")

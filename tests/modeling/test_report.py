@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from late_delivery.config import TrainingConfig
+from late_delivery.modeling import report
 from late_delivery.modeling.experiment import ExperimentResult, run_experiment
 from late_delivery.modeling.report import write_report
 from tests.modeling.test_experiment import CFG, GRID, _load
@@ -48,6 +49,18 @@ def test_run_json_traces_inputs(written: tuple[ExperimentResult, Path]) -> None:
     assert run["snapshot_hashes"] == written[0].snapshot_hashes
     assert run["config"]["test_start"] == "2018-06-01"
     assert isinstance(TrainingConfig.model_validate(run["config"]), TrainingConfig)
+
+
+def test_plot_failure_does_not_publish_run_manifest(
+    written: tuple[ExperimentResult, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_plot(*args: object) -> None:
+        raise OSError("plot write failed")
+
+    monkeypatch.setattr(report, "_plots", fail_plot)
+    with pytest.raises(OSError, match="plot write failed"):
+        write_report(written[0], CFG, tmp_path)
+    assert not (tmp_path / "run.json").exists()
 
 
 def test_borderline_slice_is_flagged() -> None:
