@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import date, timedelta
 
@@ -78,11 +79,14 @@ def build_training_set(settings: Settings, cutoff: date) -> PartitionInfo:
     fs.makedirs(fs_path, exist_ok=True)
     with fs.open(f"{fs_path}/part-0.parquet", "wb") as f:
         training.write_parquet(f, compression="zstd", statistics=False)
+    with fs.open(f"{fs_path}/part-0.parquet", "rb") as f:
+        parquet_sha256 = hashlib.file_digest(f, "sha256").hexdigest()
     meta = {
         "cutoff": cutoff.isoformat(),
         "rows": training.height,
         "late_rate": training.select(pl.col("late").cast(pl.Float64).mean()).item(),
         "content_hash": digest,
+        "parquet_sha256": parquet_sha256,
         "late_without_delivery": late_without_delivery,
         "excluded_not_yet_due": excluded_not_yet_due,
     }

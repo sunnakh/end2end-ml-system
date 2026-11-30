@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable
+from dataclasses import asdict, replace
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -7,10 +8,12 @@ import polars as pl
 import pytest
 
 from late_delivery.config import TrainingConfig
+from late_delivery.modeling import gate
 from late_delivery.modeling.gate import (
     Champion,
     GateResult,
     read_champion,
+    read_champion_state,
     run_gate,
     write_champion,
 )
@@ -126,6 +129,39 @@ def test_champion_round_trip(tmp_path: Path) -> None:
     )  # fmt: skip
     write_champion(tmp_path, c)
     assert read_champion(tmp_path) == c
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_champion_update_keeps_history_on_stale_write_and_replace_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = Champion(
+        run_id="first", model_path="m", gate_model_path="g", snapshot_hashes={}, valid_metrics={},
+        gate_train_end="2018-03-31", features=[],
+    )  # fmt: skip
+    path = tmp_path / "champion.json"
+    path.write_text(json.dumps(asdict(first)))
+    original = read_champion_state(tmp_path)
+    assert original is not None and original.promotions == []
+    second = replace(first, run_id="second")
+    write_champion(tmp_path, second, expected_revision=original.revision)
+    current = read_champion_state(tmp_path)
+    assert current is not None and current.promotions[0].previous_champion == first
+    before = path.read_bytes()
+    third = replace(first, run_id="third")
+
+    with pytest.raises(ValueError, match="champion changed"):
+        write_champion(tmp_path, third, expected_revision=original.revision)
+
+    def fail_replace(*args: object) -> None:
+        raise OSError("replace failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gate.os, "replace", fail_replace)
+        with pytest.raises(OSError, match="replace failed"):
+            write_champion(tmp_path, third, expected_revision=current.revision)
+
+    assert path.read_bytes() == before
     assert not list(tmp_path.glob("*.tmp"))
 
 

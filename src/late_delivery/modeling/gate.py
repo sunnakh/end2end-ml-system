@@ -5,13 +5,17 @@ constant guess. Test months never enter here.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import polars as pl
+from filelock import FileLock
 
 from late_delivery.config import TrainingConfig
 from late_delivery.modeling.bootstrap import paired_day_bootstrap
@@ -133,21 +137,101 @@ class Champion:
     features: list[str]  # columns the gate model needs
 
 
-def read_champion(models_dir: Path) -> Champion | None:
+@dataclass(frozen=True)
+class Promotion:
+    promoted_by: Literal["automatic", "manual", "rollback"]
+    reason: str
+    timestamp: str
+    run_id: str
+    registry_version: str | None
+    previous_champion: Champion | None
+    previous_registry_version: str | None
+
+
+@dataclass(frozen=True)
+class ChampionState:
+    champion: Champion
+    promotions: list[Promotion]
+    revision: str
+
+
+def read_champion_state(models_dir: Path) -> ChampionState | None:
     """None on the first run. A file that exists but cannot be read is an error, not a
     reason to treat the next challenger as the first one."""
     path = models_dir / "champion.json"
-    if not path.exists():
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
         return None
     try:
-        return Champion(**json.loads(path.read_text()))
-    except (json.JSONDecodeError, TypeError) as e:
+        data = json.loads(raw)
+        history = []
+        for entry in data.pop("promotions", []):  # Earlier champion records had no history.
+            previous = entry["previous_champion"]
+            entry["previous_champion"] = Champion(**previous) if previous is not None else None
+            history.append(Promotion(**entry))
+        champion = Champion(**data)
+        if history and history[-1].run_id != champion.run_id:
+            raise ValueError("promotion history does not match the active run")
+        return ChampionState(champion, history, hashlib.sha256(raw).hexdigest())
+    except (ValueError, TypeError, AttributeError, KeyError) as e:
         raise ValueError(f"{path} is unreadable: {e}") from e
 
 
-def write_champion(models_dir: Path, champion: Champion) -> None:
-    """Atomic: a crash mid-write leaves the previous champion in place."""
+def read_champion(models_dir: Path) -> Champion | None:
+    state = read_champion_state(models_dir)
+    return state.champion if state else None
+
+
+def write_champion(
+    models_dir: Path,
+    champion: Champion,
+    *,
+    expected_revision: str | None = None,
+    promoted_by: Literal["automatic", "manual", "rollback"] = "automatic",
+    reason: str = "Passed the evaluation gate",
+    registry_version: str | None = None,
+) -> bool:
+    """Publish the champion and audit entry together. Return false for an automatic retry."""
     models_dir.mkdir(parents=True, exist_ok=True)
-    tmp = models_dir / "champion.json.tmp"
-    tmp.write_text(json.dumps(asdict(champion), indent=2, sort_keys=True))
-    os.replace(tmp, models_dir / "champion.json")
+    with FileLock(models_dir / ".champion.lock"):
+        previous = read_champion_state(models_dir)
+        history = previous.promotions if previous else []
+        if (
+            promoted_by == "automatic"
+            and registry_version is not None
+            and any(
+                entry.promoted_by == "automatic"
+                and entry.run_id == champion.run_id
+                and entry.registry_version == registry_version
+                for entry in history
+            )
+        ):
+            return False
+        if (previous.revision if previous else None) != expected_revision:
+            raise ValueError("champion changed during the operation; review it and retry")
+        if previous and previous.champion.run_id == champion.run_id:
+            raise ValueError(f"run {champion.run_id!r} is already the champion")
+        change = Promotion(
+            promoted_by=promoted_by,
+            reason=reason,
+            timestamp=datetime.now(UTC).isoformat(),
+            run_id=champion.run_id,
+            registry_version=registry_version,
+            previous_champion=previous.champion if previous else None,
+            previous_registry_version=history[-1].registry_version if history else None,
+        )
+        payload = {
+            **asdict(champion),
+            "promotions": [asdict(entry) for entry in [*history, change]],
+        }
+        tmp = models_dir / "champion.json.tmp"
+        try:
+            with tmp.open("w") as stream:
+                json.dump(payload, stream, indent=2, sort_keys=True)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, models_dir / "champion.json")
+        finally:
+            tmp.unlink(missing_ok=True)
+        return True

@@ -7,9 +7,11 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "filelock>=4.2.12,<5",
     "fsspec>=2026.9.0",
     "lightgbm>=4.7.0",
     "matplotlib>=3.11.2",
+    "mlflow>=3.7,<4",
     "numpy>=2.5.5",
     "pandera[polars]>=0.36.0",
     "polars>=2.1.0",

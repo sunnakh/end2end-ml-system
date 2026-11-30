@@ -127,9 +127,10 @@ affect the "reruns are byte-identical" check, which covers data outputs only.
 **Training events:** `run_started` (commit, snapshot cut-offs),
 `snapshot_loaded` (cut-off, rows, hash, seconds), `candidate_scored` (model,
 settings, window, validation recall@K and PR-AUC, seconds) for each candidate,
-`model_chosen`, `gate_checked` (each check and its result), `champion_written`
-or `champion_kept`, `calendar_check`, `report_written`, `run_finished`
-(seconds); `run_failed` with traceback.
+`model_chosen`, `gate_checked` (each check and its result), `calendar_check`,
+`report_written`, `run_finished` (seconds), and `run_failed` with traceback.
+The training log ends before registration. `champion.json` records promotions
+and rollbacks.
 
 ### Prediction table (M5)
 
