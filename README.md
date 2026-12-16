@@ -15,4 +15,8 @@ make check                 # lint, type check, tests
 cp .env.example .env       # then set LATE_DELIVERY_PII_SALT (see the file)
 make data                  # download Olist from Kaggle (needs a Kaggle API token)
 make pipeline              # replay 2016-09 → 2018-10 into data/lake
+make train                 # evaluate a candidate and register it in local MLflow
 ```
+
+If registration fails after training, retry with `uv run late-delivery register --run-id <run_id>` to resume registration and any eligible automatic promotion.
+See the [registry layout and UI command](docs/design/20-metrics-and-report.md#mlflow).

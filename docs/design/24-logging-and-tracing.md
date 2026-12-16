@@ -158,8 +158,9 @@ the latency target. API request events (`request_id`, `latency_ms`,
 
 ### MLflow link (M4)
 
-The MLflow run is tagged with the same `run_id`, and `train.log.jsonl` is
-logged as an artifact, so the log travels with the model.
+Each completed training run has an MLflow run tagged with the same `run_id`.
+The final `train.log.jsonl` is attached as an artifact alongside its reports,
+metrics, and registered candidate. See [MLflow setup](20-metrics-and-report.md#mlflow).
 
 ## Phases
 

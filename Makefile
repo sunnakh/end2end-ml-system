@@ -33,7 +33,7 @@ rerun:
 training-set:
 	uv run late-delivery training-set --cutoff $(CUTOFF)
 
-# M3: train, evaluate, gate and write the report to data/models/runs/<run_id>/.
+# Train, evaluate, write the run report and register the candidate in MLflow.
 train:
 	uv run late-delivery train $(if $(RUN_ID),--run-id $(RUN_ID))
 
