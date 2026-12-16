@@ -119,3 +119,29 @@ Each command writes a separate report under
 The defaults are August 26 for `DS` and `training.evaluation_cutoff` for `CUTOFF`.
 See [delayed outcomes](docs/design/06-evaluation.md#delayed-outcomes) for how
 the report handles exclusions, missing data and undefined metrics.
+
+## Check the replay with one command
+
+From the project root with the locked environment, saved scoring batches and
+manifests for August 13–26, and local order history through the requested cutoff,
+run the following checks. No running API or MLflow server is needed.
+
+```bash
+make monitor                         # August 20–26 handoffs, October 17 cutoff
+make monitor CUTOFF=2018-09-01       # same predictions with fewer mature labels
+make monitor DS=2018-08-26 STRICT=1  # exit nonzero on warnings or incomplete checks
+```
+
+The monitor recomputes prediction drift and performance from verified batches,
+reads the saved feature drift report and selects the latest matching local load
+test. It writes only `data/lake/reports/monitor/ds=<day>/cutoff=<date>/report.json`.
+It never scores, sends requests, retrains or promotes a model.
+
+- `warning` means at least one check fired. Inspect both `alerts` and `unavailable`.
+- `incomplete` means a check lacks evidence and no warnings fired. Missing feature
+  reports, missing matching benchmarks and immature labels can cause this.
+- `ok` means all checks were available and none fired.
+
+Invalid inputs fail the command and preserve the previous report. A successful
+refresh exits zero by default. Strict mode writes the same report first.
+See the [monitor runbook](docs/runbooks/monitor.md) for thresholds and next steps.
