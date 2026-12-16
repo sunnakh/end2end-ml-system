@@ -2,7 +2,7 @@
 -include .env
 export
 
-.PHONY: setup test lint format typecheck check pipeline rerun training-set train serve check-api airflow-dag data
+.PHONY: setup test lint format typecheck check pipeline rerun training-set train serve check-api load-test airflow-dag data
 
 setup:
 	uv sync
@@ -42,6 +42,10 @@ serve:
 
 check-api:
 	uv run --locked python scripts/check_api.py $(if $(DS),--ds $(DS))
+
+load-test:
+	uv run --locked python scripts/load_test.py $(if $(DS),--ds "$(DS)") \
+		$(if $(REQUESTS),--requests "$(REQUESTS)") $(if $(CONCURRENCY),--concurrency "$(CONCURRENCY)")
 
 airflow-dag:
 	uv run python -m late_delivery.platform.pipeline.airflow > pipelines/airflow_dag.py

@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import sys
@@ -6,6 +7,7 @@ from datetime import date, datetime
 from pathlib import Path
 from urllib.request import Request
 
+import httpx2
 import numpy as np
 import polars as pl
 import pytest
@@ -18,7 +20,7 @@ from late_delivery.modeling.gate import Champion, write_champion
 from late_delivery.modeling.models import LogRegModel, save_model
 from late_delivery.platform.storage import write_partition
 from late_delivery.steps.scoring import score_day
-from scripts import check_api
+from scripts import check_api, load_test
 from tests.conftest import make_settings
 
 DAY = date(2018, 8, 20)
@@ -221,3 +223,18 @@ def test_check_api_compares_the_saved_batch_in_process(
         monkeypatch.setattr(LogRegModel, "score", lambda *_: np.array([0.0]))
         with pytest.raises(SystemExit, match="probability differs"):
             check_api.main()
+
+
+def test_load_client_accepts_real_api_responses_in_process(settings: Settings) -> None:
+    root = Path(settings.paths.data_root)
+    score_day(settings, DAY, Path(settings.training.models_dir))
+    orders, _ = load_test.load_batch(root, DAY)
+
+    async def check() -> None:
+        transport = httpx2.ASGITransport(app=api.create_app(settings))
+        async with httpx2.AsyncClient(base_url=load_test.BASE_URL, transport=transport) as client:
+            warmup, samples, summary = await load_test.run_level(client, orders, 2, 3)
+        assert summary.outcomes == {"match": 3}
+        assert {s.request_id for s in warmup + samples} == {e["request_id"] for e in events(root)}
+
+    asyncio.run(check())

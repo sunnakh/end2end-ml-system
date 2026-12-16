@@ -44,3 +44,38 @@ Each request adds one trace to the local prediction table.
 
 See [the API contract and fallback behavior](docs/design/24-logging-and-tracing.md#online-replay)
 or open [the interactive API docs](http://127.0.0.1:8000/docs) while serving.
+
+## Measure prediction latency
+
+With `make serve` running, use a second terminal at the project root.
+The load client uses the development dependencies installed by `make setup`.
+
+```bash
+make load-test
+# Optional custom run
+make load-test DS=2018-08-21 CONCURRENCY=1,2,4 REQUESTS=200
+```
+
+The default run checks that the server loaded the same champion as the
+August 20, 2018 batch. It then replays the same 100 orders at 1, 4 and 8
+concurrent clients. Each level starts with one warm-up per client. A full
+successful run creates 313 API prediction files and corresponding log events.
+The batch file stays intact. Each client waits for its response before taking
+another order. Short batches repeat in a fixed shuffled order.
+
+Read each concurrency level separately.
+
+- p50, p95 and p99 are nearest-rank client latencies for matching predictions,
+  from sending the POST through reading the body. Warm-ups are excluded.
+- Throughput counts all measured attempts per elapsed second. The error rate
+  includes timeouts, HTTP errors, invalid responses and batch mismatches.
+  Fallback is counted separately. Both rates use all measured requests.
+- A level passes only when **p95 is below 100 ms** and every response,
+  including warm-ups, matches the order, day, champion lineage and probability.
+  Requests have a five-second timeout and are never retried.
+
+The command prints the JSON report path under `data/lake/reports/load-test/`
+and exits nonzero if any level fails. Use its request IDs to find matching
+serving events and exclude test traffic from monitoring. These measurements
+describe the local replay at the tested client counts. Repeat with more
+requests to investigate tail latency or compare revisions.
