@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import uuid
 from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import fsspec
 import polars as pl
+from fsspec.implementations.local import LocalFileSystem
 
 PARQUET_FILE = "part-0.parquet"
 
@@ -19,6 +23,13 @@ class PartitionInfo:
     path: str
     rows: int
     content_hash: str
+
+
+@dataclass(frozen=True)
+class LocalPartitionInfo:
+    path: str
+    rows: int
+    parquet_sha256: str
 
 
 def partition_path(root: str, layer: str, table: str, ds: date) -> str:
@@ -82,6 +93,37 @@ def write_partition(
     if had_previous:
         fs.rm(old_path, recursive=True)
     return PartitionInfo(path=target, rows=canonical.height, content_hash=content_hash(df, sort_by))
+
+
+def write_local_json(path: Path, record: dict[str, object]) -> None:
+    """Atomically replace a manifest or report after the entire record serializes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=f".{path.stem}-", dir=path.parent) as work:
+        staged = Path(work) / path.name
+        payload = json.dumps(record, indent=2, sort_keys=True, allow_nan=False)
+        staged.write_text(payload + "\n", encoding="utf-8")
+        staged.replace(path)
+
+
+def write_local_partition(
+    df: pl.DataFrame, path: str, sort_by: list[str], *, filename: str = PARQUET_FILE
+) -> LocalPartitionInfo:
+    """Atomically publish one local Parquet file without disturbing its siblings."""
+    if Path(filename).name != filename or not filename.endswith(".parquet"):
+        raise ValueError("expected a single Parquet filename")
+    fs, target = fsspec.core.url_to_fs(path)
+    if not isinstance(fs, LocalFileSystem):
+        raise ValueError("prediction partitions require a local data root")
+    directory = Path(target)
+    canonical = _canonical(df, sort_by)
+    directory.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".parquet-", dir=directory) as work:
+        staged = Path(work) / filename
+        canonical.write_parquet(staged, compression="zstd", statistics=False)
+        with staged.open("rb") as stream:
+            parquet_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+        staged.replace(directory / filename)
+    return LocalPartitionInfo(path=path, rows=canonical.height, parquet_sha256=parquet_sha256)
 
 
 def read_partition(root: str, layer: str, table: str, ds: date) -> pl.DataFrame:

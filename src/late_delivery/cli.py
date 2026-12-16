@@ -13,6 +13,7 @@ import time
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
+from pickle import UnpicklingError
 
 import polars as pl
 
@@ -28,6 +29,7 @@ from late_delivery.platform.pipeline.runner import new_context, run_steps
 from late_delivery.platform.storage import list_partitions
 from late_delivery.source.simulator import RAW_FILES
 from late_delivery.steps import build_training_set
+from late_delivery.steps.scoring import score_day
 
 
 @lru_cache(maxsize=4)
@@ -215,6 +217,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("rollback", help="restore the previous champion from the promotion history")
     p.add_argument("--reason", required=True)
     p.add_argument("--models-dir", type=Path, help="defaults to training.models_dir")
+    p = sub.add_parser("score-day", help="score a day of gold features with the active champion")
+    p.add_argument("--ds", type=_date, required=True)
+    p.add_argument("--models-dir", type=Path, help="defaults to training.models_dir")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -233,6 +238,16 @@ def main(argv: list[str] | None = None) -> int:
         ok = register(args.models_dir or Path(settings.training.models_dir), args.run_id)
     elif args.command in ("promote", "rollback"):
         ok = change_champion(settings, args)
+    elif args.command == "score-day":
+        try:
+            partition = score_day(
+                settings, args.ds, args.models_dir or Path(settings.training.models_dir)
+            )
+        except (OSError, ValueError, EOFError, UnpicklingError, pl.exceptions.PolarsError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print(f"{partition.path} rows={partition.rows} parquet_sha256={partition.parquet_sha256}")
+        ok = True
     else:
         info = build_training_set(settings, args.cutoff)
         print(f"{info.path} rows={info.rows} hash={info.content_hash}")
