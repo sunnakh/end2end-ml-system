@@ -32,6 +32,7 @@ from late_delivery.modeling.gate import (
 from late_delivery.modeling.metrics import (
     average_precision,
     brier,
+    constant_brier,
     ece,
     pr_points,
     reliability_bins,
@@ -186,6 +187,26 @@ def _months(start: date, end_exclusive: date) -> list[date]:
     return out
 
 
+def _rank_candidates(candidates: pl.DataFrame) -> pl.DataFrame:
+    """Keep every trial for audit, with the best eligible challenger first."""
+    if candidates.is_empty():
+        raise ValueError("No candidates to evaluate")
+    finite = pl.all_horizontal(
+        pl.col("brier", "constant_brier", "recall_at_k", "pr_auc").is_finite()
+    )
+    eligible = (finite & (pl.col("brier") <= pl.col("constant_brier"))).fill_null(False)
+    ranked = candidates.with_columns(eligible=eligible).sort(
+        ["eligible", "recall_at_k", "pr_auc", "model", "window_months"],
+        descending=[True, True, True, False, False],
+    )
+    if not ranked["eligible"][0]:
+        raise ValueError(
+            "No eligible candidate with finite validation metrics and Brier at or below "
+            "its training-rate baseline"
+        )
+    return ranked
+
+
 def run_experiment(
     cfg: TrainingConfig,
     load_snapshot: Callable[[date], Snapshot],
@@ -222,12 +243,23 @@ def run_experiment(
     rows, fitted = [], {}
     for window in cfg.window_months:
         train = between(df, months_back(cfg.valid_start, window), cfg.valid_start)
+        train_rate = float(train["late"].mean())  # type: ignore[arg-type]
+        baseline = constant_brier(valid["late"].to_numpy(), train_rate)
         for spec in specs:
             fit_started = time.perf_counter()
             model = run.fit(spec.build(cfg.seed), train, "candidate", cfg.test_start)
             decided = run.decide(model, valid)
             m = run.metrics(decided, probabilities=True)
-            rows.append({"model": spec.label(), "kind": spec.kind, "window_months": window, **m})
+            rows.append(
+                {
+                    "model": spec.label(),
+                    "kind": spec.kind,
+                    "window_months": window,
+                    "train_late_rate": train_rate,
+                    "constant_brier": baseline,
+                    **m,
+                }
+            )
             log_event(
                 "candidate_scored",
                 model=spec.label(),
@@ -235,12 +267,12 @@ def run_experiment(
                 window_months=window,
                 recall_at_k=m["recall_at_k"],
                 pr_auc=m["pr_auc"],
+                brier=m["brier"],
+                constant_brier=baseline,
                 seconds=round(time.perf_counter() - fit_started, 3),
             )
             fitted[(spec.label(), window)] = (spec, model, decided, train)
-    candidates = pl.DataFrame(rows).sort(
-        ["recall_at_k", "pr_auc", "model", "window_months"], descending=[True, True, False, False]
-    )
+    candidates = _rank_candidates(pl.DataFrame(rows))
     best = candidates.row(0, named=True)
     spec, model, chosen_valid, chosen_train = fitted[(best["model"], best["window_months"])]
     window = int(best["window_months"])
@@ -260,7 +292,7 @@ def run_experiment(
         references["champion"] = run.decide(
             load_model(models_dir / champion.gate_model_path), valid
         )
-    train_late_rate = float(chosen_train["late"].mean())  # type: ignore[arg-type]
+    train_late_rate = best["train_late_rate"]
     gate = run_gate(chosen_valid, references, cfg=cfg, train_late_rate=train_late_rate)
     log_event("gate_checked", **asdict(gate))
     weak = run.fit(calendar_only(), chosen_train, "calendar_only", cfg.test_start)

@@ -57,5 +57,14 @@ training month, March 2018, is atypical) and was removed.
 
 ## Chosen model
 
-The model type, training window and settings with the best validation
-recall@K, provided it passes the [gate](21-evaluation-gate.md).
+Each candidate must match or beat the validation Brier score of a constant
+prediction equal to its own training window's late rate. Brier scores,
+recall@K and PR-AUC must be finite. Among eligible candidates, the highest
+validation recall@K wins. Ties go to higher PR-AUC, then model label and
+window length in ascending order.
+
+The run records both Brier scores in each candidate log event. If nobody
+qualifies, it stops before refitting or registration and keeps the champion.
+Otherwise, `metrics.json` records all candidates and their eligibility.
+The selected challenger still has to pass the full [gate](21-evaluation-gate.md)
+for automatic promotion.
