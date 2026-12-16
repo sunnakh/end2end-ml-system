@@ -30,6 +30,7 @@ from late_delivery.platform.storage import list_partitions
 from late_delivery.source.simulator import RAW_FILES
 from late_delivery.steps import build_training_set
 from late_delivery.steps.prediction_drift import prediction_drift
+from late_delivery.steps.prediction_performance import prediction_performance
 from late_delivery.steps.scoring import score_day
 
 
@@ -224,6 +225,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("prediction-drift", help="compare adjacent windows of batch probabilities")
     p.add_argument("--ds", type=_date, required=True, help="last handoff day of the current window")
     p.add_argument("--score-missing", action="store_true", help="score only missing batch days")
+    p = sub.add_parser("prediction-performance", help="evaluate saved batches as outcomes mature")
+    p.add_argument("--ds", type=_date, required=True, help="last handoff day of the window")
+    p.add_argument("--cutoff", type=_date, help="exclusive, defaults to training.evaluation_cutoff")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -242,6 +246,24 @@ def main(argv: list[str] | None = None) -> int:
         ok = register(args.models_dir or Path(settings.training.models_dir), args.run_id)
     elif args.command in ("promote", "rollback"):
         ok = change_champion(settings, args)
+    elif args.command == "prediction-performance":
+        cutoff = args.cutoff or settings.training.evaluation_cutoff
+        try:
+            path = prediction_performance(settings, args.ds, cutoff)
+            report = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, OverflowError, pl.exceptions.PolarsError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        metrics = report["metrics"]
+        print(
+            f"status={report['status']} cutoff_exclusive={cutoff} "
+            f"evaluated={metrics['orders']}/{report['predictions']} "
+            f"not_yet_due={report['excluded']['not_yet_due']} "
+            f"late={metrics['late']} caught={metrics['caught']} "
+            f"recall_at_k={metrics['recall_at_k']} precision_at_k={metrics['precision_at_k']} "
+            f"pr_auc={metrics['pr_auc']} report={path}"
+        )
+        ok = True
     elif args.command == "prediction-drift":
         try:
             path = prediction_drift(settings, args.ds, score_missing=args.score_missing)

@@ -2,7 +2,7 @@
 -include .env
 export
 
-.PHONY: setup test lint format typecheck check pipeline rerun training-set train serve check-api load-test prediction-drift airflow-dag data
+.PHONY: setup test lint format typecheck check pipeline rerun training-set train serve check-api load-test prediction-drift prediction-performance airflow-dag data
 
 setup:
 	uv sync
@@ -49,6 +49,9 @@ load-test:
 
 prediction-drift:
 	uv run --locked late-delivery prediction-drift --ds "$(or $(DS),2018-08-26)" $(if $(filter 1,$(SCORE_MISSING)),--score-missing)
+
+prediction-performance:
+	uv run --locked late-delivery prediction-performance --ds "$(or $(DS),2018-08-26)" $(if $(CUTOFF),--cutoff "$(CUTOFF)")
 
 airflow-dag:
 	uv run python -m late_delivery.platform.pipeline.airflow > pipelines/airflow_dag.py

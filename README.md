@@ -98,3 +98,24 @@ It includes the score distribution comparison, sample sizes, mean and 95th
 percentile of predicted risk, model lineage and daily batch checksums.
 No running API or MLflow server is required. See
 [how to interpret prediction drift](docs/design/13-validation-and-quarantine.md#prediction-drift).
+
+## Evaluate saved predictions as delivery outcomes arrive
+
+From the repository root, use the same August 20–26 batches at two different
+cutoffs. This requires the saved daily predictions, scoring manifests and local
+replay history. It runs independently of the drift report, API and MLflow.
+
+```bash
+make prediction-performance DS=2018-08-26 CUTOFF=2018-09-01
+make prediction-performance DS=2018-08-26 CUTOFF=2018-10-17
+```
+
+The cutoff is exclusive. Compare `evaluated` and `not_yet_due` first. A change
+in recall can come from more orders becoming eligible for evaluation while
+the model and its original contact decisions stay fixed.
+
+Each command writes a separate report under
+`data/lake/reports/prediction-performance/ds=2018-08-26/cutoff=<date>/report.json`.
+The defaults are August 26 for `DS` and `training.evaluation_cutoff` for `CUTOFF`.
+See [delayed outcomes](docs/design/06-evaluation.md#delayed-outcomes) for how
+the report handles exclusions, missing data and undefined metrics.
