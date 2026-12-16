@@ -215,3 +215,35 @@ def test_score_day_reports_manifest_failure_after_publication(
     ]
     output = events[-2]["output"]
     assert output["parquet_sha256"] == hashlib.sha256(Path(output["path"]).read_bytes()).hexdigest()
+
+
+def test_prediction_drift_fills_only_missing_days(
+    batch: tuple[Path, Path, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, run, args = batch
+    settings = cli.load_settings("local")
+    configured = settings.model_copy(
+        update={
+            "drift": settings.drift.model_copy(update={"window_days": 1, "min_rows": 2}),
+            "training": settings.training.model_copy(update={"models_dir": str(run.parents[1])}),
+        }
+    )
+    monkeypatch.setattr(cli, "load_settings", lambda *_: configured)
+    for ds in (date(2018, 8, 19), DAY):
+        frame = pl.DataFrame({"order_id": [f"{ds}-1", f"{ds}-2"], "remaining_days": [1, 10]})
+        write_partition(frame, str(root), "gold", "scoring", ds, ["order_id"])
+    assert cli.main(args) == 0
+    current = root / "predictions" / f"ds={DAY}" / "part-0.parquet"
+    before = current.read_bytes()
+    command = ["prediction-drift", "--ds", DAY.isoformat()]
+    assert cli.main(command) == 1
+    assert "--score-missing" in capsys.readouterr().err
+    assert len(_scoring_manifests(root)) == 1
+    assert cli.main([*command, "--score-missing"]) == 0
+    assert "status=stable psi=0.0 reference_rows=2 window_rows=2" in capsys.readouterr().out
+    assert cli.main([*command, "--score-missing"]) == 0
+    assert current.read_bytes() == before
+    assert len(_scoring_manifests(root)) == 2
+    assert (root / "reports" / "prediction-drift" / f"ds={DAY}" / "report.json").exists()

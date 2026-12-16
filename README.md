@@ -79,3 +79,22 @@ and exits nonzero if any level fails. Use its request IDs to find matching
 serving events and exclude test traffic from monitoring. These measurements
 describe the local replay at the tested client counts. Repeat with more
 requests to investigate tail latency or compare revisions.
+
+## Monitor prediction drift
+
+From the repository root, compare August 20–26, 2018 with August 13–19.
+With the local gold partitions and trusted champion in place, use the first
+command once to score any missing days. The second command reads the saved
+batches and refreshes only the report.
+
+```bash
+make prediction-drift DS=2018-08-26 SCORE_MISSING=1
+make prediction-drift DS=2018-08-26
+```
+
+The report is saved at
+`data/lake/reports/prediction-drift/ds=2018-08-26/report.json`.
+It includes the score distribution comparison, sample sizes, mean and 95th
+percentile of predicted risk, model lineage and daily batch checksums.
+No running API or MLflow server is required. See
+[how to interpret prediction drift](docs/design/13-validation-and-quarantine.md#prediction-drift).

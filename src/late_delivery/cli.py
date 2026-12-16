@@ -29,6 +29,7 @@ from late_delivery.platform.pipeline.runner import new_context, run_steps
 from late_delivery.platform.storage import list_partitions
 from late_delivery.source.simulator import RAW_FILES
 from late_delivery.steps import build_training_set
+from late_delivery.steps.prediction_drift import prediction_drift
 from late_delivery.steps.scoring import score_day
 
 
@@ -220,6 +221,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("score-day", help="score a day of gold features with the active champion")
     p.add_argument("--ds", type=_date, required=True)
     p.add_argument("--models-dir", type=Path, help="defaults to training.models_dir")
+    p = sub.add_parser("prediction-drift", help="compare adjacent windows of batch probabilities")
+    p.add_argument("--ds", type=_date, required=True, help="last handoff day of the current window")
+    p.add_argument("--score-missing", action="store_true", help="score only missing batch days")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -238,6 +242,28 @@ def main(argv: list[str] | None = None) -> int:
         ok = register(args.models_dir or Path(settings.training.models_dir), args.run_id)
     elif args.command in ("promote", "rollback"):
         ok = change_champion(settings, args)
+    elif args.command == "prediction-drift":
+        try:
+            path = prediction_drift(settings, args.ds, score_missing=args.score_missing)
+            report = json.loads(path.read_text(encoding="utf-8"))
+        except (
+            OSError,
+            ValueError,
+            OverflowError,
+            EOFError,
+            UnpicklingError,
+            pl.exceptions.PolarsError,
+        ) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"status={report['status']} psi={report['psi']} "
+            f"reference_rows={report['reference']['rows']} window_rows={report['window']['rows']} "
+            f"reference_mean={report['reference']['mean_score']} "
+            f"window_mean={report['window']['mean_score']} "
+            f"report={path}"
+        )
+        ok = True
     elif args.command == "score-day":
         try:
             partition = score_day(
