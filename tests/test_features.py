@@ -198,6 +198,46 @@ def _changelog(*rows: tuple[str, str, str | None, str]) -> pl.DataFrame:
 HANDOFF_0303 = _handoffs(("cur", "c", "2017-03-03 10:00:00"))
 
 
+@pytest.mark.parametrize(
+    "handoff", ["2017-03-21 12:00:00", "2017-03-22 00:00:00", "2017-03-22 12:00:00"]
+)
+def test_seller_history_never_counts_the_order_itself(handoff: str) -> None:
+    log = _changelog(("cur", "created", None, "2017-03-21 00:00:00"))
+    f = _features(_handoffs(("cur", "c", handoff)), log, _items(("cur", "s1", "p")))
+    assert f["seller_prior_orders"] == 0
+    assert f["seller_prior_late_rate"] is None
+
+
+def test_seller_history_removes_self_once_per_seller_before_aggregation() -> None:
+    log = _changelog(
+        ("old1", "delivered", "2017-03-18 09:00:00", "2017-03-20 00:00:00"),
+        ("old2", "created", None, "2017-03-21 00:00:00"),
+        ("cur", "created", None, "2017-03-21 00:00:00"),
+    )
+    items = _items(
+        ("old1", "s1", "p"),
+        ("old2", "s1", "p"),
+        ("cur", "s1", "p"),
+        ("cur", "s1", "p"),
+        ("cur", "s2", "p"),
+    )
+    f = _features(_handoffs(("cur", "c", "2017-03-22 12:00:00")), log, items)
+    # s1 has one on-time and one overdue order. s2 has no other orders.
+    assert f["seller_prior_orders"] == 2
+    assert f["seller_prior_late_rate"] == 0.5
+
+
+def test_seller_history_keeps_other_orders_in_the_same_batch() -> None:
+    handoffs = _handoffs(("cur", "c", "2017-03-22 10:00:00"), ("next", "c", "2017-03-22 11:00:00"))
+    log = _changelog(
+        ("cur", "created", None, "2017-03-21 00:00:00"),
+        ("next", "created", None, "2017-03-21 00:00:00"),
+    )
+    items = _items(("cur", "s1", "p"), ("next", "s1", "p"))
+    out = build_features(handoffs, log, items, PAYMENTS, CUSTOMERS, SELLERS, PRODUCTS, GEO)
+    assert out.select("seller_prior_orders", "seller_prior_late_rate").rows() == [(1, 1.0)] * 2
+
+
 def test_overdue_undelivered_prior_order_counts_as_late() -> None:
     # due 02-20, never delivered: by the 03-03 handoff it is known to be late
     log = _changelog(("old1", "created", None, "2017-02-20 00:00:00"))
