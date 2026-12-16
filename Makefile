@@ -2,7 +2,7 @@
 -include .env
 export
 
-.PHONY: setup test lint format typecheck check pipeline rerun training-set train airflow-dag data
+.PHONY: setup test lint format typecheck check pipeline rerun training-set train serve check-api airflow-dag data
 
 setup:
 	uv sync
@@ -36,6 +36,12 @@ training-set:
 # Train, evaluate, write the run report and register the candidate in MLflow.
 train:
 	uv run late-delivery train $(if $(RUN_ID),--run-id $(RUN_ID))
+
+serve:
+	uv run --locked uvicorn late_delivery.api:create_app --factory --host 127.0.0.1 --port 8000 --no-access-log
+
+check-api:
+	uv run --locked python scripts/check_api.py $(if $(DS),--ds $(DS))
 
 airflow-dag:
 	uv run python -m late_delivery.platform.pipeline.airflow > pipelines/airflow_dag.py

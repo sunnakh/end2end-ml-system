@@ -19,7 +19,8 @@ Two questions must be answerable without rerunning anything:
 | --- | --- | --- |
 | Pipeline | `manifests/<run_id>.json`, drift reports | `manifests/<run_id>.log.jsonl` records the day and each step |
 | Training | `report.md`, `metrics.json`, `run.json` | `runs/<run_id>/train.log.jsonl` records snapshots, candidates, gate checks and the champion decision |
-| Serving | not built | not built |
+| Batch scoring | Daily predictions and an attempt manifest | `manifests/scoring/<run_id>.log.jsonl` |
+| Online replay | One prediction per successful request | `manifests/serving/<worker_run_id>.log.jsonl` |
 
 Each event is flushed as it happens. A failed step ends with `step_failed`;
 an exception that escapes the run ends with `run_failed`. After an abrupt
@@ -134,27 +135,62 @@ and rollbacks.
 
 ### Prediction table (M5)
 
-`<data_root>/predictions/ds=<ds>/`, one row per scored order:
+`<data_root>/predictions/ds=<ds>/` contains one batch row per order and one
+API row per successful request. Filter by `source` before measuring recall
+or contact volume so API retries cannot inflate the batch population.
 
 | Column | Meaning |
 | --- | --- |
 | `order_id` | the order |
 | `ds` | handoff day |
 | `model_run_id` | training run of the model used, or `rule` |
-| `model_commit`, `snapshot_hash` | from that run, so the row stands alone |
+| `model_commit`, `snapshot_hash` | from that run, null for the rule |
 | `score` | model score (null for the rule) |
-| `rank` | position in the day's ranking |
-| `contacted` | chosen for contact within the budget |
+| `rank` | position in the day's ranking, null for API requests |
+| `contacted` | chosen within the daily budget, null for API requests |
 | `fallback_used` | the rule answered because the model or a dependency failed |
 | `source` | `batch` or `api` |
 | `request_id` | API calls only; matches the API's event log line |
 | `served_at` | UTC time of scoring |
+| `rule_flagged` | rule result on fallback, otherwise null. Absent on older batch files |
 
-The batch job writes a whole partition with the pipeline's writer (replaced on
-rerun, content-hashed, listed in the manifest). API rows are buffered and
-written to the same table; how often they are flushed is decided in M5 against
-the latency target. API request events (`request_id`, `latency_ms`,
-`model_run_id`, `fallback_used`, error) go to the event log.
+The batch replaces only `part-0.parquet` and records its file SHA-256 in
+`manifests/scoring/<run_id>.json`. Each API request publishes a distinct
+`api-<request_id>.parquet` atomically before returning success. This avoids
+buffer loss and competing writers for the local replay. It creates small files
+and adds write latency. Measure end-to-end p95 under load before considering
+buffering or compaction. Read older and newer files by name with missing
+columns filled as null.
+
+### Online replay
+
+`make serve` binds a local, unauthenticated worker to 127.0.0.1 on port 8000.
+It pins the trusted refit model, commit, snapshot and cutoff when the worker
+starts. Restart after a promotion, rollback or artifact repair. `GET /health`
+reports the loaded mode and model run ID. It does not probe storage or run
+inference.
+
+`POST /v1/predictions` takes a JSON object with a nonblank `order_id` and
+`ds` in YYYY-MM-DD format. The worker reads the matching gold handoff,
+checks its timestamp and scores only that row. Clients cannot submit features
+or labels. The response includes `X-Request-ID` and the same `request_id` in
+the JSON body on success. Every retry gets a new ID.
+
+| HTTP | Meaning |
+| --- | --- |
+| 200 | Champion probability in `score`, with `fallback_used=false` |
+| 200 | Model load or scoring failed. The rule returns `rule_flagged`, `score=null`, `model_run_id=rule` and `fallback_used=true` |
+| 404 | Day exists but the order is absent |
+| 422 | Invalid request or handoff before the loaded champion's refit cutoff |
+| 503 | Gold data unavailable or ambiguous, fallback cannot run, or prediction publication failed |
+
+The rule uses slow handling or interstate shipping. Its ranking value can be
+negative even for a flagged order. It never supplies a probability. Both
+paths need the handoff row. Neither path issues contacts.
+
+The serving log records request ID, status, handler latency in milliseconds,
+model run, fallback use and error type. The log omits input rows and request
+bodies. The client-side latency target still requires a separate load test.
 
 ### MLflow link (M4)
 
