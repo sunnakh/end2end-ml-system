@@ -61,6 +61,11 @@ def brier(y: np.ndarray, p: np.ndarray) -> float:
     return float(np.mean((np.asarray(p, dtype=np.float64) - np.asarray(y)) ** 2))
 
 
+def constant_brier(y: np.ndarray, train_late_rate: float) -> float:
+    """Score a training window's constant prediction on the validation outcomes."""
+    return brier(y, np.full(len(y), train_late_rate))
+
+
 def reliability_bins(y: np.ndarray, p: np.ndarray, n_bins: int = 10) -> pl.DataFrame:
     """Equal-count bins by predicted probability: mean prediction vs observed late share."""
     p = np.asarray(p, dtype=np.float64)
