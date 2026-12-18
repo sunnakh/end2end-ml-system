@@ -214,8 +214,11 @@ def write_report(result: ExperimentResult, cfg: TrainingConfig, out_dir: Path) -
 
 ## Decision
 
-Chosen: **{r.chosen["model"]}**, {r.chosen["window_months"]}-month window, best of
-{r.candidates.height} candidates on validation recall@K. Gate: **{status}**.
+**{r.chosen["model"]}** won with a {r.chosen["window_months"]}-month window.
+{r.candidates["eligible"].sum()} of {r.candidates.height} candidates qualified with finite
+ranking metrics and validation Brier no worse than their own training-rate baseline.
+Validation recall@K determined the ranking, with PR-AUC breaking ties.
+Promotion gate result — **{status}**.
 Validation numbers are slightly optimistic (the same months picked the model); the
 test months were never used for any choice.
 

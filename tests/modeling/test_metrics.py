@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
 
+from late_delivery.modeling import metrics
 from late_delivery.modeling.metrics import average_precision, brier, ece, reliability_bins, roc_auc
 
 
@@ -35,6 +36,11 @@ def test_average_precision_matches_sklearn(case: int) -> None:
 def test_brier_matches_sklearn(case: int) -> None:
     y, s = _cases()[case]
     assert abs(brier(y, s) - brier_score_loss(y, s)) < 1e-12
+
+
+def test_constant_brier_scores_training_rate_on_validation_outcomes() -> None:
+    y = np.array([0, 0, 0, 1])
+    assert metrics.constant_brier(y, 0.1) == pytest.approx((3 * 0.1**2 + 0.9**2) / 4)
 
 
 def test_single_class_gives_nan() -> None:

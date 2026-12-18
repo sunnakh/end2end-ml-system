@@ -19,7 +19,7 @@ from filelock import FileLock
 
 from late_delivery.config import TrainingConfig
 from late_delivery.modeling.bootstrap import paired_day_bootstrap
-from late_delivery.modeling.metrics import brier
+from late_delivery.modeling.metrics import brier, constant_brier
 
 SLICE_TYPES = ("region", "seller_size")
 
@@ -115,7 +115,7 @@ def run_gate(
     checks += _slices(challenger, references[slice_ref], slice_ref, cfg)
     y = challenger["late"].to_numpy()
     b = brier(y, challenger["score"].to_numpy())
-    b0 = brier(y, np.full(len(y), train_late_rate))
+    b0 = constant_brier(y, train_late_rate)
     checks.append(
         GateCheck(
             "calibration",
