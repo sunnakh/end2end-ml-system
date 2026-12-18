@@ -61,3 +61,34 @@ M2 writes the report; alerting on it comes in M5.
 - **Minimum sample.** Below 200 orders in the window the status is
   `too_few_orders` and no PSI is reported (most of 2016).
 - **Reading PSI:** < 0.1 stable, 0.1–0.25 moderate, > 0.25 significant.
+
+## Prediction drift
+
+After batch scoring, compare the distribution of predicted late-delivery
+probabilities over the last `drift.window_days` handoff dates with the
+immediately preceding window of equal length. Both windows include their
+endpoints. For August 26 with a seven-day window the reference is August
+13–19 and the current window is August 20–26. The 2017 feature reference
+predates the champion's refit cutoff and cannot be scored with that model.
+
+Only `predictions/ds=<day>/part-0.parquet` contributes. This excludes all API
+calls, including retries and load tests. Each file must match a successful
+scoring manifest by date, SHA-256, row count and model run. A typed zero-row
+batch counts as a complete day. Missing files, invalid scores, duplicate
+orders or mixed model lineage stop the comparison and leave the last report
+intact. Check the command exit status before relying on an existing report.
+
+The optional `--score-missing` flag uses the current champion and the normal
+scoring cutoff checks. Run it with a single writer and keep the champion
+fixed during the replay. If a day fails, earlier successful batches remain
+available for a retry. Without this flag the monitor never scores orders.
+
+PSI uses reference quantiles and the same interpretation bands as feature
+drift. Both windows need at least `drift.min_rows` orders (default 200) and
+must be nonempty. Otherwise the report says `too_few_orders`. A constant
+reference has no useful quantile boundaries and yields `constant_reference`.
+Neither status reports a PSI. The bands are investigation thresholds, not a
+statistical test. Compare mean and p95 risk to see the direction of a shift,
+then inspect feature drift, quarantine rates and changes in delivery promises.
+This rolling comparison can miss gradual changes. Measuring predictive
+quality requires resolved labels. No status triggers retraining or promotion.

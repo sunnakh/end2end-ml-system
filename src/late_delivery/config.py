@@ -48,6 +48,14 @@ class DriftConfig(_Strict):
     min_rows: int = Field(default=200, ge=0)
 
 
+class MonitorConfig(_Strict):
+    """Evidence and calibration thresholds for local monitoring warnings."""
+
+    min_evaluated: int = Field(default=200, ge=1)
+    min_coverage: float = Field(default=0.95, gt=0, le=1)
+    max_calibration_gap: float = Field(default=0.05, ge=0, le=1)
+
+
 class GateConfig(_Strict):
     margin: float = Field(default=0.02, ge=0.0)  # recall@K a challenger must add
     slice_tolerance: float = Field(default=0.05, ge=0.0)  # worst allowed drop on any slice
@@ -83,6 +91,7 @@ class Settings(_Strict):
     validation: ValidationConfig = ValidationConfig()
     faults: FaultsConfig = FaultsConfig()
     drift: DriftConfig
+    monitor: MonitorConfig = MonitorConfig()
     training: TrainingConfig = TrainingConfig()
 
 

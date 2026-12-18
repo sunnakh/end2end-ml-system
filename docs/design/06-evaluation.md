@@ -25,3 +25,32 @@
 - **Gate:** a challenger is registered only if it beats both the rule baseline
   and the current champion on validation recall@K by a set margin, with no
   major slice (customer region, seller size) much worse.
+
+## Delayed outcomes
+
+`prediction-performance` evaluates the trailing `drift.window_days` ending on
+`--ds`. It reads each saved batch and verifies its checksum against a successful
+scoring manifest. API calls and retries are excluded. The selected model and
+the original daily contact decisions stay fixed across cutoffs.
+
+For a September 1 cutoff, the report uses events through August 31. An order
+promised for September 1 stays out even if it arrived on August 29. An order
+promised for August 31 that is still in transit counts as late. The report
+also shows `delivered_only` metrics to reveal sensitivity to missing deliveries.
+
+The report requires continuous daily order history in silver and quarantine
+from the replay start through the day before the cutoff. Missing files could
+hide a delivery. A gap or unmatched trusted handoff stops publication.
+Each excluded order counts once, with quarantine taking precedence over
+canceled or unavailable status, followed by orders still awaiting their due date.
+
+- `coverage` is evaluated orders divided by all predictions. A `partial` report
+  describes only the eligible subset, which may favor shorter promises.
+- `contacts_selected` counts all saved selections. Precision@K uses selected
+  orders with eligible outcomes. Recall@K uses all eligible late orders.
+  No excluded order frees a slot for another order.
+- PR-AUC uses average precision. ROC-AUC measures ranking and the Brier score
+  measures probability error. Undefined metrics are JSON `null`.
+- Each cutoff has its own report with daily batch hashes, model lineage and
+  a hash of the joined evaluation rows. These are historical replay results.
+  The report makes no promotion or retraining decisions.

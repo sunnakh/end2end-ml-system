@@ -10,6 +10,13 @@ EPS = 1e-6
 OTHER = "__other__"
 
 
+def psi_band(value: float) -> str:
+    """Classify unrounded PSI for both features and prediction scores."""
+    if value > 0.25:
+        return "significant"
+    return "moderate" if value >= 0.1 else "stable"
+
+
 def _shares(values: list[str], categories: list[str]) -> list[float]:
     n = len(values)
     counts = {c: 0 for c in categories}

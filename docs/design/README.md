@@ -40,6 +40,7 @@ Source of truth for what the system does and why. All business numbers are
 ## Cross-cutting
 
 24. [Logging and prediction tracing](24-logging-and-tracing.md)
+25. [August replay investigation](25-replay-investigation.md)
 
 ## Added as built
 

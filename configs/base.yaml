@@ -25,6 +25,11 @@ drift:
   window_days: 7      # compare the trailing week, not a single noisy day
   min_rows: 200       # below this, report "too_few_orders" instead of a PSI
 
+monitor:
+  min_evaluated: 200
+  min_coverage: 0.95
+  max_calibration_gap: 0.05  # absolute difference in probability, five percentage points
+
 training:
   train_start: 2017-01-01
   valid_start: 2018-04-01
