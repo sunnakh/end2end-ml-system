@@ -43,6 +43,18 @@ def test_metrics_json_has_every_month(written: tuple[ExperimentResult, Path]) ->
     assert json.loads(json.dumps(data)) == data
 
 
+def test_report_explains_candidate_selection(written: tuple[ExperimentResult, Path]) -> None:
+    result, out = written
+    rows = json.loads((out / "metrics.json").read_text())["candidates"]
+    eligible = [r for r in rows if r["eligible"]]
+    assert eligible == [r for r in rows if r["brier"] <= r["constant_brier"]]
+    assert eligible[0]["model"] == result.chosen["model"]
+    assert eligible[0]["window_months"] == result.chosen["window_months"]
+    text = (out / "report.md").read_text()
+    assert f"{len(eligible)} of {len(rows)} candidates" in text
+    assert "PR-AUC" in text
+
+
 def test_run_json_traces_inputs(written: tuple[ExperimentResult, Path]) -> None:
     run = json.loads((written[1] / "run.json").read_text())
     assert run["git_commit"] == "abc"

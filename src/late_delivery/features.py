@@ -89,9 +89,9 @@ def _seller_history(
 ) -> pl.DataFrame:
     """Per (order, seller): the seller's prior orders whose outcome was known strictly before
     this order's handoff, and the late share among them."""
+    outcomes = _known_outcomes(changelog)
     hist = (
-        _known_outcomes(changelog)
-        .join(all_items.select("order_id", "seller_id").unique(), on="order_id")
+        outcomes.join(all_items.select("order_id", "seller_id").unique(), on="order_id")
         .sort("_known_ts")
         .with_columns(
             pl.int_range(1, pl.len() + 1, dtype=pl.Int64).over("seller_id").alias("_n"),
@@ -109,11 +109,17 @@ def _seller_history(
         allow_exact_matches=False,
         check_sortedness=False,  # both sides sorted globally by their time key above
     )
+    # An overdue order can already be in the cumulative totals at its own handoff.
+    # Remove it once per seller, keeping its outcome available to other orders.
+    joined = joined.drop("_known_ts").join(outcomes, on="order_id", how="left")
+    includes_self = (pl.col("_known_ts") < pl.col(HANDOFF)).fill_null(False)
+    prior = pl.col("_n").fill_null(0) - includes_self.cast(pl.Int64)
+    late = pl.col("_n_late") - pl.when(includes_self).then(pl.col("_late")).otherwise(0)
     return joined.select(
         "order_id",
         "seller_id",
-        pl.col("_n").fill_null(0).alias("prior_orders"),
-        (pl.col("_n_late") / pl.col("_n")).alias("prior_late_rate"),
+        prior.alias("prior_orders"),
+        pl.when(prior > 0).then(late / prior).alias("prior_late_rate"),
     )
 
 
